@@ -1,7 +1,7 @@
 # Amazon Echo for Home Assistant
 
 [![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
-[![Release](https://img.shields.io/github/v/release/hudsonbrendon/ha-amazon-echo)](https://github.com/hudsonbrendon/ha-amazon-echo/releases)
+[![Release](https://img.shields.io/github/v/release/piersonr/ha-amazon-echo)](https://github.com/piersonr/ha-amazon-echo/releases)
 [![Tests](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/tests.yml/badge.svg)](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/tests.yml)
 [![hassfest](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/hassfest.yml/badge.svg)](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/hassfest.yml)
 [![Validate](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/validate.yml/badge.svg)](https://github.com/hudsonbrendon/ha-amazon-echo/actions/workflows/validate.yml)
@@ -95,9 +95,13 @@ again.
 
 ## Installation
 
-1. HACS → Integrations → ⋮ → *Custom repositories* → add
-   `https://github.com/hudsonbrendon/ha-amazon-echo` as *Integration*.
-2. Install **Amazon Echo** and restart Home Assistant.
+This fork is based on Amazon Echo v0.4.2 and pins the library revision that
+adds pagination for Alexa lists with more than 100 items.
+
+1. In Home Assistant 2026.11 or newer, open **Settings → Marketplace → Add from link**
+   and enter `https://github.com/piersonr/ha-amazon-echo`. In HACS, add the same
+   URL under **Custom repositories** as an **Integration**.
+2. Install **Amazon Echo** from this fork and restart Home Assistant when prompted.
 3. An Echo on your network is discovered automatically (Settings → Devices &
    services). Otherwise *Add integration* → **Amazon Echo**.
 
