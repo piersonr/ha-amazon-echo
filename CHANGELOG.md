@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3+pierson.1 - 2026-12-11
+
+- Update individual Alexa to-do items after writes and item-specific push events. Keep full list reads at startup, during the slow poll, and when an item update needs reconciliation. Completed history stays available in Home Assistant.
+
 ## 0.4.2 - 2026-11-17
 
 - Home Assistant no longer asks to sign in to Amazon again seconds after a sign-in. One Alexa route refusing a request (fresh cookies not yet accepted, a page that wants a recent sign-in) was taken for an expired session; now only a refresh token Amazon refuses is. The session that a new sign-in replaced can no longer ask for another sign-in, nor write its old credentials over the new ones. Requires `python-amazon-echo` 0.4.1.

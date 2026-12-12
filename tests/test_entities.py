@@ -445,21 +445,61 @@ async def test_todo(hass: HomeAssistant, mock_client: MagicMock) -> None:
         ("Bread", "completed"),
     ]
 
+    mock_client._lists.side_effect = [
+        {
+            "itemInfoList": [
+                {
+                    "itemId": "item-3",
+                    "itemName": "Eggs",
+                    "itemStatus": "ACTIVE",
+                    "version": 1,
+                }
+            ]
+        },
+        {
+            "itemInfo": {
+                "itemId": "item-1",
+                "itemName": "Milk",
+                "itemStatus": "COMPLETE",
+                "version": 2,
+            }
+        },
+    ]
+    mock_client.get_lists.reset_mock()
+    mock_client.get_list_items.reset_mock()
     await _call(hass, "todo", "add_item", entity_id, item="Eggs")
-    mock_client.add_list_item.assert_awaited_once_with("list-shop", "Eggs")
+    mock_client._lists.assert_awaited_once_with(
+        "POST",
+        "/list-shop/items",
+        json={"items": [{"itemType": "KEYWORD", "itemName": "Eggs"}]},
+    )
+    assert _state(hass, entity_id) == "2"
 
     await _call(hass, "todo", "update_item", entity_id, item="Milk", status="completed")
-    args, kwargs = mock_client.update_list_item.await_args
-    assert (args[0], args[1].id) == ("list-shop", "item-1")
-    assert kwargs == {"name": "Milk", "completed": True}
+    mock_client._lists.assert_awaited_with(
+        "PUT",
+        "/list-shop/items/item-1",
+        params={"version": "1"},
+        json={
+            "itemAttributesToUpdate": [
+                {"type": "itemName", "value": "Milk"},
+                {"type": "itemStatus", "value": "COMPLETE"},
+            ],
+            "itemAttributesToRemove": [],
+        },
+    )
+    assert _state(hass, entity_id) == "1"
 
-    mock_client.get_lists.reset_mock()
     await _call(hass, "todo", "remove_item", entity_id, item=["Milk", "Bread"])
-    assert [c.args[1].id for c in mock_client.delete_list_item.await_args_list] == [
-        "item-1",
-        "item-2",
+    assert [
+        (c.args[1].id, c.args[1].version)
+        for c in mock_client.delete_list_item.await_args_list
+    ] == [
+        ("item-1", 2),
+        ("item-2", 1),
     ]
-    mock_client.get_lists.assert_awaited_once()  # one re-read for the batch
+    mock_client.get_lists.assert_not_awaited()
+    mock_client.get_list_items.assert_not_awaited()
 
 
 async def test_media_player_state(hass: HomeAssistant) -> None:

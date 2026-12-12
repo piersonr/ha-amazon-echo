@@ -77,6 +77,7 @@ from .const import (
     SLOW_INTERVAL,
 )
 from .data import AmazonEchoData
+from .list_items import async_get_item
 
 SPOTIFY_CONNECT_TYPE = "_spotify-connect._tcp.local."
 
@@ -102,6 +103,37 @@ async def _get_lists(
     lists = await client.get_lists()
     items = await asyncio.gather(*(client.get_list_items(lst.id) for lst in lists))
     return {lst.id: (lst, its) for lst, its in zip(lists, items, strict=True)}
+
+
+def _list_item_target(payload: dict[str, Any]) -> tuple[str, str] | None:
+    list_id, item_id = payload.get("listId"), payload.get("listItemId")
+    if (
+        isinstance(list_id, str)
+        and isinstance(item_id, str)
+        and list_id not in ("", ".", "..")
+        and item_id not in ("", ".", "..")
+    ):
+        return list_id, item_id
+    return None
+
+
+def _apply_list_item(
+    data: AmazonEchoData, list_id: str, item: ListItem, *, remove: bool = False
+) -> bool:
+    if (snapshot := data.lists.get(list_id)) is None:
+        return False
+    items = snapshot[1]
+    for index, current in enumerate(items):
+        if current.id != item.id:
+            continue
+        if remove:
+            del items[index]
+        elif item.version >= current.version:
+            items[index] = item
+        return True
+    if not remove:
+        items.insert(0, item)
+    return True
 
 
 # Each fetcher fills the AmazonEchoData attribute of the same name.
@@ -245,6 +277,8 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
         self._slow_retry: CALLBACK_TYPE | None = None
         self._discovered: dict[str, str] = {}
         self._pending: set[tuple[str, str | None]] = set()
+        self._pending_list_items: set[tuple[str, str]] = set()
+        self._list_lock = asyncio.Lock()
         self._last_voice = dt_util.utcnow()
         self._push_debouncer = Debouncer(
             hass,
@@ -406,7 +440,10 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
     ) -> None:
         """Fetch one value; only an authentication error is allowed to escape."""
         try:
-            if key in ACCOUNT_FETCHERS:
+            if key == "lists":
+                async with self._list_lock:
+                    data.lists = await _get_lists(self.client)
+            elif key in ACCOUNT_FETCHERS:
                 value = await ACCOUNT_FETCHERS[key](self.client)
                 if key == "smart_home":
                     value = self._wanted_endpoints(data, value)
@@ -617,6 +654,10 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
                     else tuple(s for s, m in data.media.items() if m.state != "idle")
                 )
                 self._pending.update(("media", target) for target in targets)
+            elif event.command == "PUSH_LIST_ITEM_CHANGE" and (
+                target := _list_item_target(payload)
+            ):
+                self._pending_list_items.add(target)
             else:
                 self._pending.add((refetch, None))
             self._push_debouncer.async_schedule_call()
@@ -634,6 +675,7 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
     async def _async_flush_push(self) -> None:
         """Re-read what the debounced push events invalidated."""
         pending, self._pending = self._pending, set()
+        list_items, self._pending_list_items = self._pending_list_items, set()
         data = self.data
         try:
             for kind, serial in sorted(pending, key=str):
@@ -641,10 +683,47 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
                     await self._async_fetch_voice()
                 else:
                     await self._async_fetch(data, kind, data.devices.get(serial or ""))
+            if list_items and ("lists", None) not in pending:
+                await self._async_refresh_list_items(data, list_items)
         except AmazonEchoAuthenticationError:
             self.async_reauth()
             return
         self._async_pushed()
+
+    async def _async_refresh_list_items(
+        self, data: AmazonEchoData, targets: set[tuple[str, str]]
+    ) -> None:
+        """Read invalidated items, reconciling just their list if necessary."""
+        refreshed: set[str] = set()
+        async with self._list_lock:
+            for list_id, item_id in sorted(targets):
+                if list_id in refreshed:
+                    continue
+                try:
+                    item = await async_get_item(self.client, list_id, item_id)
+                except AmazonEchoAuthenticationError:
+                    raise
+                except AmazonEchoError:
+                    item = None
+                if item is None or not _apply_list_item(data, list_id, item):
+                    await self._async_reconcile_list(data, list_id)
+                    refreshed.add(list_id)
+
+    async def _async_reconcile_list(self, data: AmazonEchoData, list_id: str) -> None:
+        """Recover an ambiguous item response with the existing paginated read."""
+        try:
+            if known := data.lists.get(list_id):
+                data.lists[list_id] = (
+                    known[0],
+                    await self.client.get_list_items(list_id),
+                )
+            else:
+                data.lists = await _get_lists(self.client)
+        except AmazonEchoAuthenticationError:
+            raise
+        except AmazonEchoError as err:
+            self._fetch_failed = True
+            LOGGER.debug("Could not reconcile Alexa list: %s", err)
 
     @callback
     def _async_apply_endpoint_update(self, payload: dict[str, Any]) -> None:
@@ -886,6 +965,27 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
             ) from err
         self.async_update_listeners()
         return result
+
+    async def async_write_list_item(
+        self,
+        list_id: str,
+        action: Callable[[], Awaitable[ListItem | None]],
+        *,
+        remove: bool = False,
+    ) -> None:
+        """Apply a confirmed list write without fetching all completed items."""
+
+        async def change() -> None:
+            async with self._list_lock:
+                item = await action()
+                data = self.data
+                if item is None or not _apply_list_item(
+                    data, list_id, item, remove=remove
+                ):
+                    await asyncio.sleep(WRITE_SETTLE_SECONDS)
+                    await self._async_reconcile_list(data, list_id)
+
+        await self.async_write(change())
 
     async def async_call_endpoint(
         self,

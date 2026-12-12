@@ -19,6 +19,7 @@ from . import AmazonEchoConfigEntry
 from .const import DOMAIN
 from .coordinator import AmazonEchoCoordinator
 from .entity import AmazonEchoEntity, async_add_dynamic
+from .list_items import async_add_item, async_update_item
 
 PARALLEL_UPDATES = 0
 
@@ -92,28 +93,35 @@ class AmazonEchoTodoList(AmazonEchoEntity, TodoListEntity):
 
     async def async_create_todo_item(self, item: TodoItem) -> None:
         """Add an item."""
-        await self.coordinator.async_write(
-            self.coordinator.client.add_list_item(self._list_id, item.summary or ""),
-            refresh="lists",
+        await self.coordinator.async_write_list_item(
+            self._list_id,
+            lambda: async_add_item(
+                self.coordinator.client, self._list_id, item.summary or ""
+            ),
         )
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
         """Rename and/or (un)complete an item."""
-        await self.coordinator.async_write(
-            self.coordinator.client.update_list_item(
+        await self.coordinator.async_write_list_item(
+            self._list_id,
+            lambda: async_update_item(
+                self.coordinator.client,
                 self._list_id,
                 self._item(item.uid),
                 name=item.summary,
                 completed=item.status == TodoItemStatus.COMPLETED,
             ),
-            refresh="lists",
         )
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
         """Delete items."""
-        client = self.coordinator.client
-        for index, item in enumerate([self._item(uid) for uid in uids], 1):
-            await self.coordinator.async_write(
-                client.delete_list_item(self._list_id, item),
-                refresh="lists" if index == len(uids) else None,
+
+        async def delete(uid: str) -> ListItem:
+            item = self._item(uid)
+            await self.coordinator.client.delete_list_item(self._list_id, item)
+            return item
+
+        for item in [self._item(uid) for uid in uids]:
+            await self.coordinator.async_write_list_item(
+                self._list_id, lambda item=item: delete(item.id), remove=True
             )

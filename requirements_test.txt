@@ -1,3 +1,3 @@
 pytest-homeassistant-custom-component==0.13.375
 ruff
-python-amazon-echo==0.4.1
+python-amazon-echo @ git+https://github.com/piersonr/python-amazon-echo.git@2317a2d1d08a69dc64e0710f07a974976250fe96

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from amazon_echo import (
     AmazonEchoAuthenticationError,
+    AmazonEchoClient,
     AmazonEchoConnectionError,
     AmazonEchoError,
     AmazonEchoResponseError,
@@ -18,7 +19,7 @@ from amazon_echo import (
 )
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryDisabler
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
@@ -78,6 +79,139 @@ async def test_first_refresh_runs_every_tier(
     assert data.local[ECHO].spotify_user == "fake-spotify-user"
     # Groups have no per-device settings.
     assert GROUP not in data.settings
+
+
+async def test_large_list_uses_item_requests_for_routine_updates(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_push: FakePush,
+    mock_local: dict[str, AsyncMock],
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Load every page initially, then update the cache using only item requests."""
+    names = [
+        *(f"Open {i}" for i in range(19)),
+        *(f"Done {i}" for i in range(8161)),
+        "Old unchecked item",
+    ]
+    records = {
+        f"item-{index}": {
+            "itemId": f"item-{index}",
+            "itemName": name,
+            "itemStatus": "COMPLETE" if name.startswith("Done ") else "ACTIVE",
+            "version": 1,
+        }
+        for index, name in enumerate(names)
+    }
+    old_unchecked = f"item-{len(names) - 1}"
+    reopened = f"item-{len(names) - 2}"
+    page_requests = []
+    item_requests = []
+
+    async def amazon(method, path, *, json=None, params=None):
+        if path == "/list-shop/items/fetch":
+            assert method == "POST" and params == {"limit": "100"}
+            start = int((json or {}).get("nextToken", 0))
+            page_requests.append(start)
+            page = {"itemInfoList": list(records.values())[start : start + 100]}
+            if start + 100 < len(records):
+                page["nextToken"] = str(start + 100)
+            return page
+        if path in ("/list-todo/items/fetch", "/list-custom/items/fetch"):
+            return {"itemInfoList": []}
+        item_requests.append((method, path))
+        if method == "PUT":
+            assert path == f"/list-shop/items/{old_unchecked}"
+            assert params == {"version": "1"}
+            records[old_unchecked].update(itemStatus="COMPLETE", version=2)
+            return {"itemInfo": records[old_unchecked]}
+        assert method == "POST" and path == f"/list-shop/items/{reopened}/fetch"
+        return {"itemInfo": records[reopened]}
+
+    async def get_list_items(list_id: str) -> list[ListItem]:
+        return await AmazonEchoClient.get_list_items(mock_client, list_id)
+
+    mock_client._lists.side_effect = amazon
+    mock_client.get_list_items.side_effect = get_list_items
+
+    await setup_integration(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data
+    assert len(page_requests) == 82
+    shopping = "todo.test_account_shopping_list"
+
+    async def unchecked_ids():
+        response = await hass.services.async_call(
+            "todo",
+            "get_items",
+            {ATTR_ENTITY_ID: shopping, "status": "needs_action"},
+            blocking=True,
+            return_response=True,
+        )
+        return {item["uid"] for item in response[shopping]["items"]}
+
+    initial = await unchecked_ids()
+    assert len(initial) == 20 and old_unchecked in initial
+    page_requests.clear()
+    await hass.services.async_call(
+        "todo",
+        "update_item",
+        {ATTR_ENTITY_ID: shopping, "item": old_unchecked, "status": "completed"},
+        blocking=True,
+    )
+    assert await unchecked_ids() == initial - {old_unchecked}
+
+    records[reopened].update(itemStatus="ACTIVE", version=2)
+    for _ in range(2):
+        mock_push.emit(
+            "PUSH_LIST_ITEM_CHANGE",
+            listId="list-shop",
+            listItemId=reopened,
+            eventName="UPDATE",
+        )
+    await _settle(hass)
+    assert await unchecked_ids() == (initial - {old_unchecked}) | {reopened}
+    assert len(coordinator.data.lists["list-shop"][1]) == len(names)
+    assert page_requests == []
+    assert item_requests == [
+        ("PUT", f"/list-shop/items/{old_unchecked}"),
+        ("POST", f"/list-shop/items/{reopened}/fetch"),
+    ]
+
+    records[old_unchecked].update(itemStatus="ACTIVE", version=3)
+    await coordinator._async_poll_slow()
+    assert len(page_requests) == 82
+    assert await unchecked_ids() == initial | {reopened}
+
+
+async def test_item_push_without_a_valid_record_reconciles_only_that_list(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_push: FakePush,
+    mock_local: dict[str, AsyncMock],
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    await setup_integration(hass, mock_config_entry)
+    mock_client.get_lists.reset_mock()
+    mock_client.get_list_items.reset_mock()
+    mock_client.get_list_items.side_effect = None
+    mock_client.get_list_items.return_value = [
+        ListItem(id="item-2", name="Bread", completed=True)
+    ]
+    mock_client._lists.return_value = {"itemInfo": {"itemId": "not-the-requested-item"}}
+
+    mock_push.emit(
+        "PUSH_LIST_ITEM_CHANGE",
+        listId="list-shop",
+        listItemId="item-1",
+        eventName="DELETE",
+    )
+    await _settle(hass)
+
+    mock_client.get_lists.assert_not_awaited()
+    mock_client.get_list_items.assert_awaited_once_with("list-shop")
+    lists = mock_config_entry.runtime_data.data.lists
+    assert [item.id for item in lists["list-shop"][1]] == ["item-2"]
+    assert "list-todo" in lists
 
 
 async def test_slow_tier_tolerates_failures_and_remembers_unsupported(
