@@ -152,10 +152,11 @@ Player are never deregistered: they belong to that integration.
 | Slow poll | in the background right after startup, every 3 hours and right after a related write | Wi-Fi, equalizer, request sounds, AUX, alarm volume, wake word, alarm sounds, device settings, communication preferences, Amazon Kids, whisper mode, adaptive volume, routines, lists, locale and time zone |
 | Local | 60 s | IP address, local reachability, Spotify user |
 
-Alexa list item writes and item-specific push events update the affected item.
-The integration still reads complete lists at startup and during the slow poll
-to recover missed changes. An incomplete item response can also trigger a list
-read. Completed items remain available in Home Assistant.
+For routine Alexa list writes and item-specific push events, the integration
+refreshes the affected item. It still reads complete lists at startup and during
+the slow poll to recover missed changes. If Alexa cannot return the item after a
+push event, such as after a deletion, the integration can read the affected list.
+Completed items remain available in Home Assistant.
 
 A setting one device does not support is asked once and then skipped; one
 device failing never fails the whole update. The endpoint states and the

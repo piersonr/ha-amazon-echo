@@ -9,6 +9,7 @@ from amazon_echo import (
     AmazonEchoAuthenticationError,
     AmazonEchoError,
     AmazonEchoNotSupportedError,
+    AmazonEchoResponseError,
     Routine,
 )
 from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
@@ -499,6 +500,38 @@ async def test_todo(hass: HomeAssistant, mock_client: MagicMock) -> None:
         ("item-2", 1),
     ]
     mock_client.get_lists.assert_not_awaited()
+    mock_client.get_list_items.assert_not_awaited()
+
+
+async def test_todo_recovers_item_version_after_rejected_write(
+    hass: HomeAssistant, mock_client: MagicMock
+) -> None:
+    entity_id = "todo.test_account_shopping_list"
+    updated_item = {
+        "itemId": "item-1",
+        "itemName": "Milk",
+        "itemStatus": "ACTIVE",
+        "version": 2,
+    }
+    mock_client._lists.side_effect = [
+        AmazonEchoResponseError(409, "Stale version"),
+        {"itemInfo": updated_item},
+        {"itemInfo": {**updated_item, "itemStatus": "COMPLETE", "version": 3}},
+    ]
+    mock_client.get_list_items.reset_mock()
+
+    with pytest.raises(HomeAssistantError, match="Stale version"):
+        await _call(
+            hass, "todo", "update_item", entity_id, item="Milk", status="completed"
+        )
+
+    assert _state(hass, entity_id) == "1"
+    await _call(hass, "todo", "update_item", entity_id, item="Milk", status="completed")
+    rejected, refresh, retried = mock_client._lists.await_args_list
+    assert rejected.kwargs["params"] == {"version": "1"}
+    assert refresh.args == ("POST", "/list-shop/items/item-1/fetch")
+    assert retried.kwargs["params"] == {"version": "2"}
+    assert _state(hass, entity_id) == "0"
     mock_client.get_list_items.assert_not_awaited()
 
 

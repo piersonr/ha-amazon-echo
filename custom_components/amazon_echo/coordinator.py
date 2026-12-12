@@ -34,6 +34,7 @@ from amazon_echo import (
     AmazonEchoClient,
     AmazonEchoError,
     AmazonEchoNotSupportedError,
+    AmazonEchoResponseError,
     Device,
     EchoList,
     Endpoint,
@@ -699,15 +700,20 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
             for list_id, item_id in sorted(targets):
                 if list_id in refreshed:
                     continue
-                try:
-                    item = await async_get_item(self.client, list_id, item_id)
-                except AmazonEchoAuthenticationError:
-                    raise
-                except AmazonEchoError:
-                    item = None
-                if item is None or not _apply_list_item(data, list_id, item):
+                if not await self._async_refresh_list_item(data, list_id, item_id):
                     await self._async_reconcile_list(data, list_id)
                     refreshed.add(list_id)
+
+    async def _async_refresh_list_item(
+        self, data: AmazonEchoData, list_id: str, item_id: str
+    ) -> bool:
+        try:
+            item = await async_get_item(self.client, list_id, item_id)
+        except AmazonEchoAuthenticationError:
+            raise
+        except AmazonEchoError:
+            return False
+        return item is not None and _apply_list_item(data, list_id, item)
 
     async def _async_reconcile_list(self, data: AmazonEchoData, list_id: str) -> None:
         """Recover an ambiguous item response with the existing paginated read."""
@@ -971,14 +977,22 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
         list_id: str,
         action: Callable[[], Awaitable[ListItem | None]],
         *,
+        item_id: str | None = None,
         remove: bool = False,
     ) -> None:
         """Apply a confirmed list write without fetching all completed items."""
 
         async def change() -> None:
             async with self._list_lock:
-                item = await action()
                 data = self.data
+                try:
+                    item = await action()
+                except AmazonEchoResponseError:
+                    if item_id is not None and await self._async_refresh_list_item(
+                        data, list_id, item_id
+                    ):
+                        self.async_update_listeners()
+                    raise
                 if item is None or not _apply_list_item(
                     data, list_id, item, remove=remove
                 ):

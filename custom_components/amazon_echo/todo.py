@@ -111,6 +111,7 @@ class AmazonEchoTodoList(AmazonEchoEntity, TodoListEntity):
                 name=item.summary,
                 completed=item.status == TodoItemStatus.COMPLETED,
             ),
+            item_id=item.uid,
         )
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
@@ -123,5 +124,8 @@ class AmazonEchoTodoList(AmazonEchoEntity, TodoListEntity):
 
         for item in [self._item(uid) for uid in uids]:
             await self.coordinator.async_write_list_item(
-                self._list_id, lambda item=item: delete(item.id), remove=True
+                self._list_id,
+                lambda item=item: delete(item.id),
+                item_id=item.id,
+                remove=True,
             )
