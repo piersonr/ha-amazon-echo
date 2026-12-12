@@ -6,7 +6,7 @@
   "config_flow": true,
   "dependencies": [],
   "dhcp": [{ "registered_devices": true }],
-  "documentation": "https://github.com/piersonr/ha-amazon-echo/releases/tag/v0.4.3%2Bpierson.1",
+  "documentation": "https://github.com/piersonr/ha-amazon-echo/releases/tag/v0.4.4%2Bpierson.1",
   "integration_type": "hub",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/hudsonbrendon/ha-amazon-echo/issues",
@@ -14,6 +14,6 @@
   "requirements": [
     "python-amazon-echo @ git+https://github.com/piersonr/python-amazon-echo.git@2317a2d1d08a69dc64e0710f07a974976250fe96"
   ],
-  "version": "0.4.3+pierson.1",
+  "version": "0.4.4+pierson.1",
   "zeroconf": ["_spotify-connect._tcp.local.", "_amzn-wplay._tcp.local."]
 }

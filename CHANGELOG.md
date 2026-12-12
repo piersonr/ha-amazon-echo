@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4+pierson.1 - 2026-12-12
+
+- Clear a stale to-do item from Home Assistant after Alexa confirms the exact item is gone. Assist reports that the item is no longer on the list.
+- Continue a batch removal when Alexa confirms one of the requested items is already gone.
+
 ## 0.4.3+pierson.1 - 2026-12-11
 
 - Update individual Alexa to-do items after writes and item-specific push events. Keep full list reads at startup, during the slow poll, and when an item update needs reconciliation. Completed history stays available in Home Assistant.
