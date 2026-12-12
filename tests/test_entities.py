@@ -608,6 +608,29 @@ async def test_todo_completion_removes_only_confirmed_missing_item(
     mock_client.get_list_items.assert_not_awaited()
 
 
+async def test_todo_remove_continues_after_confirmed_missing_item(
+    hass: HomeAssistant, mock_client: MagicMock, mock_config_entry: MockConfigEntry
+) -> None:
+    entity_id = "todo.test_account_shopping_list"
+    coordinator = mock_config_entry.runtime_data
+    coordinator.data.lists["list-shop"][1].append(ListItem(id="item-3", name="Eggs"))
+    coordinator.async_update_listeners()
+    mock_client.delete_list_item.side_effect = [_missing_item("item-1"), None]
+    mock_client._lists.side_effect = [_missing_item("item-1")]
+    mock_client.get_list_items.reset_mock()
+
+    await _call(hass, "todo", "remove_item", entity_id, item=["item-1", "item-3"])
+
+    assert _state(hass, entity_id) == "0"
+    assert [item.id for item in coordinator.data.lists["list-shop"][1]] == ["item-2"]
+    assert [
+        (call.args[0], call.args[1].id)
+        for call in mock_client.delete_list_item.await_args_list
+    ] == [("list-shop", "item-1"), ("list-shop", "item-3")]
+    mock_client._lists.assert_awaited_once_with("POST", "/list-shop/items/item-1/fetch")
+    mock_client.get_list_items.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "confirmation", ["different_item", "unknown_404", "unauthorized"]
 )

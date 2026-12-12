@@ -738,10 +738,10 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
         list_id: str,
         item_id: str,
         error: AmazonEchoResponseError,
-    ) -> None:
-        """Confirm a rejected item write against the same list while locked."""
+    ) -> str | None:
+        """Return a label if Alexa confirms the item is gone from this list."""
         if (snapshot := data.lists.get(list_id)) is None:
-            return
+            return None
 
         if is_item_not_found(error, item_id):
             try:
@@ -753,25 +753,21 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
                     raise
                 if is_item_not_found(confirmation, item_id):
                     items = snapshot[1]
-                    name = item_id
                     for index, cached in enumerate(items):
                         if cached.id == item_id:
-                            name = items.pop(index).name
-                            self.async_update_listeners()
-                            break
-                    raise IntentHandleError(
-                        f"Item {name} is no longer on the list.", "item_not_found"
-                    ) from error
+                            return items.pop(index).name or item_id
+                    return item_id
             except AmazonEchoError:
                 pass
             else:
                 if item is not None:
                     _apply_list_item(data, list_id, item)
                     self.async_update_listeners()
-                    return
+                    return None
 
         await self._async_reconcile_list(data, list_id)
         self.async_update_listeners()
+        return None
 
     @callback
     def _async_apply_endpoint_update(self, payload: dict[str, Any]) -> None:
@@ -1032,9 +1028,17 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
                 except AmazonEchoResponseError as err:
                     if item_id is not None:
                         if err.status == 404:
-                            await self._async_recover_list_item(
+                            missing_name = await self._async_recover_list_item(
                                 data, list_id, item_id, err
                             )
+                            if missing_name is not None:
+                                if remove:
+                                    return
+                                self.async_update_listeners()
+                                raise IntentHandleError(
+                                    f"Item {missing_name} is no longer on the list.",
+                                    "item_not_found",
+                                ) from err
                         elif await self._async_refresh_list_item(
                             data, list_id, item_id
                         ):
