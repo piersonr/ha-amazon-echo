@@ -10,12 +10,17 @@ from amazon_echo import (
     AmazonEchoError,
     AmazonEchoNotSupportedError,
     AmazonEchoResponseError,
+    ListItem,
     Routine,
+)
+from homeassistant.components.todo.intent import (
+    INTENT_LIST_COMPLETE_ITEM,
+    async_setup_intents,
 )
 from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, intent
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -533,6 +538,108 @@ async def test_todo_recovers_item_version_after_rejected_write(
     assert retried.kwargs["params"] == {"version": "2"}
     assert _state(hass, entity_id) == "0"
     mock_client.get_list_items.assert_not_awaited()
+
+
+def _missing_item(item_id: str) -> AmazonEchoResponseError:
+    return AmazonEchoResponseError(
+        404,
+        f'{{"errorType":"ItemNotFoundException","errorMessage":"ItemId={item_id}"}}',
+    )
+
+
+@pytest.mark.parametrize("use_intent", [False, True], ids=["service", "assist"])
+async def test_todo_completion_removes_only_confirmed_missing_item(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    use_intent: bool,
+) -> None:
+    entity_id = "todo.test_account_shopping_list"
+    coordinator = mock_config_entry.runtime_data
+    coordinator.data.lists["list-shop"][1].append(ListItem(id="item-3", name="Milk"))
+    coordinator.async_update_listeners()
+    assert _state(hass, entity_id) == "2"
+    mock_client._lists.side_effect = [_missing_item("item-1"), _missing_item("item-1")]
+    mock_client.get_lists.reset_mock()
+    mock_client.get_list_items.reset_mock()
+
+    with pytest.raises(
+        intent.IntentHandleError, match="Milk is no longer on the list"
+    ) as result:
+        if use_intent:
+            await async_setup_intents(hass)
+            await intent.async_handle(
+                hass,
+                "test",
+                INTENT_LIST_COMPLETE_ITEM,
+                {
+                    "name": {"value": hass.states.get(entity_id).name},
+                    "item": {"value": "Milk"},
+                },
+            )
+        else:
+            await _call(
+                hass,
+                "todo",
+                "update_item",
+                entity_id,
+                item="item-1",
+                status="completed",
+            )
+
+    assert result.value.response_key == "item_not_found"
+    assert _state(hass, entity_id) == "1"
+    response = await hass.services.async_call(
+        "todo",
+        "get_items",
+        {ATTR_ENTITY_ID: entity_id},
+        blocking=True,
+        return_response=True,
+    )
+    assert [(item["uid"], item["status"]) for item in response[entity_id]["items"]] == [
+        ("item-2", "completed"),
+        ("item-3", "needs_action"),
+    ]
+    assert [call.args for call in mock_client._lists.await_args_list] == [
+        ("PUT", "/list-shop/items/item-1"),
+        ("POST", "/list-shop/items/item-1/fetch"),
+    ]
+    mock_client.get_lists.assert_not_awaited()
+    mock_client.get_list_items.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "confirmation", ["different_item", "unknown_404", "unauthorized"]
+)
+async def test_todo_completion_does_not_evict_on_ambiguous_lookup(
+    hass: HomeAssistant, mock_client: MagicMock, confirmation: str
+) -> None:
+    entity_id = "todo.test_account_shopping_list"
+    errors = {
+        "different_item": [_missing_item("item-1"), _missing_item("item-2")],
+        "unknown_404": [AmazonEchoResponseError(404, "Unknown route")],
+        "unauthorized": [
+            _missing_item("item-1"),
+            AmazonEchoResponseError(403, "Refused"),
+        ],
+    }
+    mock_client._lists.side_effect = errors[confirmation]
+    mock_client.get_lists.reset_mock()
+    mock_client.get_list_items.reset_mock()
+
+    with pytest.raises(HomeAssistantError) as result:
+        await _call(
+            hass, "todo", "update_item", entity_id, item="Milk", status="completed"
+        )
+
+    assert not isinstance(result.value, ServiceValidationError)
+    assert _state(hass, entity_id) == "1"
+    assert mock_client._lists.await_count == len(errors[confirmation])
+    mock_client.get_lists.assert_not_awaited()
+    if confirmation == "unauthorized":
+        mock_client.get_list_items.assert_not_awaited()
+    else:
+        mock_client.get_list_items.assert_awaited_once_with("list-shop")
 
 
 async def test_media_player_state(hass: HomeAssistant) -> None:

@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import quote
 
 from amazon_echo import AmazonEchoClient, AmazonEchoResponseError, ListItem
+
+
+def is_item_not_found(error: AmazonEchoResponseError, item_id: str) -> bool:
+    """Check whether Alexa identified this exact item in a not-found response."""
+    if error.status != 404:
+        return False
+    try:
+        response = json.loads(error.body)
+    except json.JSONDecodeError:
+        return False
+    return (
+        isinstance(response, dict)
+        and response.get("errorType") == "ItemNotFoundException"
+        and response.get("errorMessage") == f"ItemId={item_id}"
+    )
 
 
 def _item_path(list_id: str, item_id: str | None = None) -> str:
