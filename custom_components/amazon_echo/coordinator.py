@@ -24,6 +24,7 @@ from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_time_interval,
 )
+from homeassistant.helpers.intent import IntentHandleError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from zeroconf import IPVersion, ServiceStateChange
@@ -78,7 +79,7 @@ from .const import (
     SLOW_INTERVAL,
 )
 from .data import AmazonEchoData
-from .list_items import async_get_item
+from .list_items import async_get_item, is_item_not_found
 
 SPOTIFY_CONNECT_TYPE = "_spotify-connect._tcp.local."
 
@@ -731,6 +732,43 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
             self._fetch_failed = True
             LOGGER.debug("Could not reconcile Alexa list: %s", err)
 
+    async def _async_recover_list_item(
+        self,
+        data: AmazonEchoData,
+        list_id: str,
+        item_id: str,
+        error: AmazonEchoResponseError,
+    ) -> str | None:
+        """Return a label if Alexa confirms the item is gone from this list."""
+        if (snapshot := data.lists.get(list_id)) is None:
+            return None
+
+        if is_item_not_found(error, item_id):
+            try:
+                item = await async_get_item(self.client, list_id, item_id)
+            except AmazonEchoAuthenticationError:
+                raise
+            except AmazonEchoResponseError as confirmation:
+                if confirmation.status in (401, 403):
+                    raise
+                if is_item_not_found(confirmation, item_id):
+                    items = snapshot[1]
+                    for index, cached in enumerate(items):
+                        if cached.id == item_id:
+                            return items.pop(index).name or item_id
+                    return item_id
+            except AmazonEchoError:
+                pass
+            else:
+                if item is not None:
+                    _apply_list_item(data, list_id, item)
+                    self.async_update_listeners()
+                    return None
+
+        await self._async_reconcile_list(data, list_id)
+        self.async_update_listeners()
+        return None
+
     @callback
     def _async_apply_endpoint_update(self, payload: dict[str, Any]) -> None:
         """Apply a pushed smart-home state change to the snapshot."""
@@ -987,11 +1025,24 @@ class AmazonEchoCoordinator(DataUpdateCoordinator[AmazonEchoData]):
                 data = self.data
                 try:
                     item = await action()
-                except AmazonEchoResponseError:
-                    if item_id is not None and await self._async_refresh_list_item(
-                        data, list_id, item_id
-                    ):
-                        self.async_update_listeners()
+                except AmazonEchoResponseError as err:
+                    if item_id is not None:
+                        if err.status == 404:
+                            missing_name = await self._async_recover_list_item(
+                                data, list_id, item_id, err
+                            )
+                            if missing_name is not None:
+                                if remove:
+                                    return
+                                self.async_update_listeners()
+                                raise IntentHandleError(
+                                    f"Item {missing_name} is no longer on the list.",
+                                    "item_not_found",
+                                ) from err
+                        elif await self._async_refresh_list_item(
+                            data, list_id, item_id
+                        ):
+                            self.async_update_listeners()
                     raise
                 if item is None or not _apply_list_item(
                     data, list_id, item, remove=remove
