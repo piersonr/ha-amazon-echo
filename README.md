@@ -53,6 +53,10 @@ adds what neither has:
 An Echo has no local control API: commands always go through Amazon. What is
 local is discovery, addressing, reachability and Spotify state.
 
+For a shopping-list-only setup, see
+[Alexa Shopping List for Home Assistant](https://github.com/piersonr/ha-alexa-shopping-list).
+It keeps the Amazon session on a separate host.
+
 ## Supported devices
 
 Every Alexa-enabled device of the account becomes a device: Echo / Echo Dot
