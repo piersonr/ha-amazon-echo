@@ -55,7 +55,9 @@ local is discovery, addressing, reachability and Spotify state.
 
 For a shopping-list-only setup, see
 [Alexa Shopping List for Home Assistant](https://github.com/piersonr/ha-alexa-shopping-list).
-It keeps the Amazon session on a separate host.
+Run the service on a separate host to keep the Amazon session there.
+Home Assistant gets a credential that can read unchecked items and mark them
+complete on one list.
 
 ## Supported devices
 
